@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trajectory Lab</title>
+<style>
+:root{--ink:#0f2a3d;--paper:#eaf1f4;--pane:#f8fbfc;--rule:#c5d6de;--trace:#e4572e;--body:#2e6f95}
+@media(prefers-color-scheme:dark){:root{--ink:#dbe9f0;--paper:#0e1a22;--pane:#14232d;--rule:#24394a;--trace:#ff7a50;--body:#6bb6dd}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.45 system-ui,sans-serif;display:flex;min-height:100vh}
+aside{width:330px;flex:none;background:var(--pane);border-right:1px solid var(--rule);padding:20px;overflow-y:auto;max-height:100vh}
+main{flex:1;padding:16px;display:flex;flex-direction:column;gap:10px;min-width:0}
+h1{font:600 26px Georgia,"Palatino Linotype",serif;margin:0 0 4px}
+h2{font:600 15px Georgia,serif;margin:20px 0 8px}
+p{margin:0;font-size:13px;opacity:.75}
+.seg{display:flex;flex-wrap:wrap;gap:6px}
+button,select{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--rule);border-radius:6px;padding:5px 10px;cursor:pointer}
+button.on{background:var(--body);color:var(--pane);border-color:var(--body)}
+select{width:100%}
+#bc{display:block;border:1px solid var(--rule);border-radius:6px;background:var(--paper);touch-action:none;cursor:crosshair}
+#pt{font-size:12px;margin:6px 0;opacity:.8}
+label{display:grid;grid-template-columns:1fr auto;gap:0 8px;margin-top:10px;font-size:13px}
+label input{grid-column:1/3;width:100%;accent-color:var(--trace)}
+#cv{width:100%;flex:1;min-height:420px;background:var(--paper);border:1px solid var(--rule);border-radius:6px}
+.bar{display:flex;gap:12px;align-items:center}
+.bar input{flex:1;accent-color:var(--trace)}
+#rd{font:12px ui-monospace,monospace;min-width:230px;text-align:right}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--trace);outline-offset:2px}
+@media(max-width:800px){body{flex-direction:column}aside{width:100%;max-height:none;border-right:0;border-bottom:1px solid var(--rule)}#rd{min-width:0;font-size:11px}}
+</style></head><body>
+<aside>
+<h1>Trajectory Lab</h1>
+<p>Pick a shape, mark a point on it, choose a motion. The red curve is the path of that point.</p>
+<h2>Shape</h2><div class="seg" id="shapes"></div>
+<h2>Point on the body</h2>
+<canvas id="bc"></canvas>
+<div id="pt"></div>
+<div class="seg"><button id="ctr">Centre</button><button id="rim">Rim (1, 0)</button></div>
+<p style="margin-top:6px">The point may lie outside the shape, as if rigidly attached to it.</p>
+<h2>Motion</h2>
+<select id="mo" aria-label="Motion"></select>
+<div id="ps"></div>
+</aside>
+<main>
+<canvas id="cv"></canvas>
+<div class="bar"><button id="pl">Pause</button><input type="range" id="sc" min="0" value="0" aria-label="Time"><span id="rd"></span></div>
+</main>
+<script>
+const $=s=>document.querySelector(s),TAU=Math.PI*2,D=Math.PI/180,dpr=devicePixelRatio||1;
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const SH={
+ disc:{n:'Disc',c:1},
+ square:{n:'Square',v:[[-1,-1],[1,-1],[1,1],[-1,1]]},
+ rect:{n:'Rectangle',v:[[-1.5,-.7],[1.5,-.7],[1.5,.7],[-1.5,.7]]},
+ tri:{n:'Triangle',v:[0,1,2].map(i=>[1.2*Math.cos(i*TAU/3+Math.PI/2),1.2*Math.sin(i*TAU/3+Math.PI/2)])},
+ rod:{n:'Rod',v:[[-1.5,-.1],[1.5,-.1],[1.5,.1],[-1.5,.1]]},
+ L:{n:'L-shape',v:[[-1,-1],[1,-1],[1,-.3],[-.3,-.3],[-.3,1],[-1,1]]}};
+for(const s of Object.values(SH))s.R=s.c?1:Math.max(...s.v.map(p=>Math.hypot(...p)));
+const rk=(f,t,y,h)=>{const A=f(t,y),B=f(t+h/2,y.map((v,i)=>v+h/2*A[i])),C=f(t+h/2,y.map((v,i)=>v+h/2*B[i])),E=f(t+h,y.map((v,i)=>v+h*C[i]));return y.map((v,i)=>v+h/6*(A[i]+2*B[i]+2*C[i]+E[i]))};
+const ode=(y0,f,out,T,N,s=12)=>{let y=y0,t=0,h=T/N/s,o=[];for(let i=0;i<=N;i++){o.push(out(y));for(let j=0;j<s;j++){y=rk(f,t,y,h);t+=h}}return o};
+const an=f=>(q,T,N)=>Array.from({length:N+1},(_,i)=>f(q,i*T/N));
+const wave=(x,W)=>{const m=((x%(2*W))+2*W)%(2*W);return m<W?m:2*W-m};
+const gnd=[{l:[-1e4,0,1e4,0]}],dot=[{c:[0,0,.1,1]}];
+const SP=['sp','Spin ω (rad/s)',-6,6,.1];
+/* p: [key,label,min,max,step,default] */
+const MO=[
+{n:'General CTRM (translation + rotation)',T:10,p:[['vx','Velocity x',-5,5,.1,1.2],['vy','Velocity y',-5,5,.1,0],['w','ω (rad/s)',-6,6,.1,2],['ax','Accel x',-2,2,.05,0],['ay','Accel y',-2,2,.05,0],['al','α (rad/s²)',-2,2,.05,0]],
+ g:an((q,t)=>[q.vx*t+q.ax*t*t/2,q.vy*t+q.ay*t*t/2,q.w*t+q.al*t*t/2])},
+{n:'Rolling on a plane (slip, incline)',T:10,p:[['r','Wheel radius',.3,3,.1,1],['w','ω (rad/s)',-6,6,.1,1],['al','α (rad/s²)',-1,1,.02,0],['s','Slip ratio (1 = no slip)',0,2,.05,1],['inc','Incline (°)',-45,45,1,0]],
+ g:an((q,t)=>{const th=q.w*t+q.al*t*t/2,x=q.s*q.r*th,y=q.r,f=q.inc*D,c=Math.cos(f),s=Math.sin(f);return[x*c-y*s,x*s+y*c,-th+f]}),
+ d:q=>[{l:[-1e4*Math.cos(q.inc*D),-1e4*Math.sin(q.inc*D),1e4*Math.cos(q.inc*D),1e4*Math.sin(q.inc*D)]}]},
+{n:'Rolling inside a circle (hypocycloid)',T:12,p:[['R','Fixed circle radius',2,8,.1,4],['r','Wheel radius',.3,3,.1,1],['w','Orbit ω (rad/s)',-3,3,.05,.8]],
+ g:an((q,t)=>{const f=q.w*t,R=q.R-q.r;return[R*Math.cos(f),R*Math.sin(f),-R/q.r*f]}),d:q=>[{c:[0,0,q.R]}]},
+{n:'Rolling outside a circle (epicycloid)',T:12,p:[['R','Fixed circle radius',1,8,.1,3],['r','Wheel radius',.3,3,.1,1],['w','Orbit ω (rad/s)',-3,3,.05,.8]],
+ g:an((q,t)=>{const f=q.w*t,R=q.R+q.r;return[R*Math.cos(f),R*Math.sin(f),R/q.r*f]}),d:q=>[{c:[0,0,q.R]}]},
+{n:'Circular orbit with spin',T:10,p:[['R','Orbit radius',.5,8,.1,4],['w','Orbit ω (rad/s)',-4,4,.05,.8],SP.concat(0)],
+ g:an((q,t)=>[q.R*Math.cos(q.w*t),q.R*Math.sin(q.w*t),q.sp*t]),d:()=>dot},
+{n:'Rotation about a fixed pivot',T:10,t:1,p:[['d','Pivot distance',0,6,.1,3],['w','ω (rad/s)',-6,6,.1,1],['al','α (rad/s²)',-1,1,.02,0]],
+ g:an((q,t)=>{const f=q.w*t+q.al*t*t/2;return[q.d*Math.cos(f),q.d*Math.sin(f),f]}),d:()=>dot},
+{n:'Pure rotation about the centre',T:10,p:[['w','ω (rad/s)',-6,6,.1,1.5],['al','α (rad/s²)',-2,2,.05,0]],
+ g:an((q,t)=>[0,0,q.w*t+q.al*t*t/2])},
+{n:'Uniform translation',T:10,p:[['vx','Velocity x',-5,5,.1,1],['vy','Velocity y',-5,5,.1,.5]],g:an((q,t)=>[q.vx*t,q.vy*t,0])},
+{n:'Uniformly accelerated translation',T:6,p:[['vx','v₀ x',-5,5,.1,1],['vy','v₀ y',-5,5,.1,0],['ax','Accel x',-3,3,.1,0],['ay','Accel y',-3,3,.1,1]],
+ g:an((q,t)=>[q.vx*t+q.ax*t*t/2,q.vy*t+q.ay*t*t/2,0])},
+{n:'Projectile (drag and spin optional)',T:3,p:[['v','Launch speed',1,30,.5,12],['an','Angle (°)',0,90,1,55],['g','Gravity',0,20,.1,9.8],['k','Linear drag',0,2,.02,0],SP.concat(2)],
+ g:(q,T,N)=>{let x=0,y=0,vx=q.v*Math.cos(q.an*D),vy=q.v*Math.sin(q.an*D),h=T/N/20,o=[],hit=0;
+  for(let i=0;i<=N;i++){o.push([x,y,q.sp*i*T/N]);for(let j=0;j<20&&!hit;j++){vx-=q.k*vx*h;vy-=(q.g+q.k*vy)*h;x+=vx*h;y+=vy*h;if(y<0){y=0;hit=1}}}return o},d:()=>gnd},
+{n:'Bouncing ball (restitution)',T:8,p:[['h','Drop height',1,10,.1,5],['vx','Velocity x',-4,4,.1,2],['e','Restitution',0,1,.01,.8],['g','Gravity',1,20,.1,9.8],SP.concat(3)],
+ g:(q,T,N)=>{let x=0,y=q.h,vy=0,h=T/N/40,o=[];for(let i=0;i<=N;i++){o.push([x,y,q.sp*i*T/N]);for(let j=0;j<40;j++){vy-=q.g*h;y+=vy*h;x+=q.vx*h;if(y<0){y=-y;vy=-q.e*vy}}}return o},d:()=>gnd},
+{n:'Lissajous / harmonic oscillation',T:6.3,p:[['Ax','Amplitude x',0,6,.1,3],['Ay','Amplitude y',0,6,.1,3],['fx','Frequency x',.5,8,.5,3],['fy','Frequency y',.5,8,.5,2],['ph','Phase (°)',0,360,5,90],SP.concat(0)],
+ g:an((q,t)=>[q.Ax*Math.sin(q.fx*t+q.ph*D),q.Ay*Math.sin(q.fy*t),q.sp*t])},
+{n:'Damped oscillation',T:12,p:[['A','Amplitude',1,8,.1,5],['f','Frequency (Hz)',.1,2,.05,.5],['ga','Damping γ',0,1,.01,.2],['ax','Axis angle (°)',0,180,1,0],SP.concat(0)],
+ g:an((q,t)=>{const s=q.A*Math.exp(-q.ga*t)*Math.cos(TAU*q.f*t);return[s*Math.cos(q.ax*D),s*Math.sin(q.ax*D),q.sp*t]}),d:()=>dot},
+{n:'Spiral',T:12,p:[['r0','Start radius',.2,4,.1,1],['k','Growth rate',-.3,.3,.01,.15],['w','Angular speed',-4,4,.05,1.2],SP.concat(0)],
+ g:an((q,t)=>{const r=q.r0*Math.exp(q.k*t);return[r*Math.cos(q.w*t),r*Math.sin(q.w*t),q.sp*t]}),d:()=>dot},
+{n:'Charged particle in E×B fields',T:10,p:[['wc','Cyclotron ω',.5,6,.1,3],['u','Gyration speed',0,8,.1,3],['vd','Drift speed',-4,4,.1,1],SP.concat(0)],
+ g:an((q,t)=>[q.vd*t+q.u/q.wc*Math.sin(q.wc*t),q.u/q.wc*Math.cos(q.wc*t),q.sp*t])},
+{n:'Orbit (Kepler ellipse)',T:10,p:[['a','Semi-major axis',2,8,.1,5],['e','Eccentricity',0,.95,.01,.6],['P','Period (s)',3,20,.5,10],['lock','Tidally locked (0/1)',0,1,1,0],SP.concat(1.5)],
+ g:an((q,t)=>{const M=TAU*t/q.P,e=q.e;let E=M;for(let i=0;i<8;i++)E-=(E-e*Math.sin(E)-M)/(1-e*Math.cos(E));const b=Math.sqrt(1-e*e);return[q.a*(Math.cos(E)-e),q.a*b*Math.sin(E),q.lock?Math.atan2(b*Math.sin(E),Math.cos(E)-e):q.sp*t]}),d:()=>dot},
+{n:'Pendulum (large angle, damped, driven)',T:15,t:1,p:[['L','Length',1,6,.1,3],['th','Start angle (°)',-175,175,1,120],['g','Gravity',1,20,.1,9.8],['c','Damping',0,1,.01,.05],['F','Drive amplitude',0,5,.05,0],['W','Drive ω',.2,5,.05,2]],
+ g:(q,T,N)=>ode([q.th*D,0],(t,y)=>[y[1],-q.g/q.L*Math.sin(y[0])-q.c*y[1]+q.F*Math.cos(q.W*t)],y=>[q.L*Math.sin(y[0]),-q.L*Math.cos(y[0]),y[0]-Math.PI/2],T,N),d:()=>dot},
+{n:'Double pendulum (chaotic)',T:15,t:1,p:[['L1','Length 1',.5,4,.1,2],['L2','Length 2',.5,4,.1,2],['a','Angle 1 (°)',-179,179,1,120],['b','Angle 2 (°)',-179,179,1,-10],['g','Gravity',1,20,.1,9.8]],
+ g:(q,T,N)=>ode([q.a*D,q.b*D,0,0],(t,y)=>{const[a,b,u,v]=y,d=a-b,n=3-Math.cos(2*d);
+  return[u,v,(-3*q.g*Math.sin(a)-q.g*Math.sin(a-2*b)-2*Math.sin(d)*(v*v*q.L2+u*u*q.L1*Math.cos(d)))/(q.L1*n),2*Math.sin(d)*(2*u*u*q.L1+2*q.g*Math.cos(a)+v*v*q.L2*Math.cos(d))/(q.L2*n)]},
+  y=>[q.L1*Math.sin(y[0])+q.L2*Math.sin(y[1]),-q.L1*Math.cos(y[0])-q.L2*Math.cos(y[1]),y[1]-Math.PI/2,q.L1*Math.sin(y[0]),-q.L1*Math.cos(y[0])],T,N,20),d:()=>dot},
+{n:'Sliding ladder (wall and floor)',T:6,p:[['L','Ladder length',1,8,.1,4],['th','Start angle (°)',20,89,1,80],['w','Slide rate (°/s)',1,30,.5,12]],
+ g:an((q,t)=>{const f=Math.max(q.th-q.w*t,1)*D;return[q.L*Math.cos(f)/2,q.L*Math.sin(f)/2,Math.PI-f]}),
+ d:q=>[{l:[0,0,0,q.L]},{l:[0,0,q.L,0]}]},
+{n:'Bouncing in a box (billiard)',T:15,p:[['W','Box width',3,12,.5,8],['H','Box height',3,12,.5,5],['v','Speed',.5,10,.1,4],['an','Angle (°)',0,90,1,37],SP.concat(1.5)],
+ g:an((q,t)=>[wave(q.W/3+q.v*Math.cos(q.an*D)*t,q.W),wave(q.H/3+q.v*Math.sin(q.an*D)*t,q.H),q.sp*t]),
+ d:q=>[{l:[0,0,q.W,0]},{l:[q.W,0,q.W,q.H]},{l:[q.W,q.H,0,q.H]},{l:[0,q.H,0,0]}]},
+{n:'Seen from a rotating frame (Coriolis)',T:10,p:[['v','Speed (inertial)',0,5,.1,1.5],['x0','Start x',-8,8,.1,-6],['y0','Offset y',-5,5,.1,1],['O','Frame Ω (rad/s)',-3,3,.05,.8]],
+ g:an((q,t)=>{const x=q.x0+q.v*t,c=Math.cos(q.O*t),s=Math.sin(q.O*t);return[x*c+q.y0*s,-x*s+q.y0*c,-q.O*t]}),d:()=>dot}
+];
+let shape='disc',pt=[1,0],mi=0,q={},T=10,N=600,poses=[],traj=[],bnd=[0,0,1,1],k=1,ox=0,oy=0,cur=0,play=!matchMedia('(prefers-reduced-motion:reduce)').matches,last=0;
+const cv=$('#cv'),g=cv.getContext('2d'),bc=$('#bc'),bg=bc.getContext('2d');
+function outline(c,s){c.beginPath();if(s.c)c.arc(0,0,s.c,0,TAU);else{s.v.forEach((p,i)=>i?c.lineTo(p[0],p[1]):c.moveTo(p[0],p[1]));c.closePath()}}
+function drawBody(){const c=bg,s=SH[shape];bc.width=bc.height=240*dpr;bc.style.width=bc.style.height='240px';
+ c.setTransform(dpr*70,0,0,-dpr*70,dpr*120,dpr*120);c.lineWidth=.02;c.strokeStyle=css('--rule');
+ c.beginPath();c.moveTo(-1.7,0);c.lineTo(1.7,0);c.moveTo(0,-1.7);c.lineTo(0,1.7);c.stroke();
+ outline(c,s);c.globalAlpha=.25;c.fillStyle=css('--body');c.fill();c.globalAlpha=1;c.strokeStyle=css('--body');c.lineWidth=.04;c.stroke();
+ c.fillStyle=css('--trace');c.beginPath();c.arc(pt[0],pt[1],.09,0,TAU);c.fill();
+ $('#pt').textContent=`x ${pt[0].toFixed(2)}, y ${pt[1].toFixed(2)} (body frame)`}
+function pick(e){const r=bc.getBoundingClientRect();pt=[(e.clientX-r.left-120)/70,-(e.clientY-r.top-120)/70].map(v=>Math.round(Math.max(-1.7,Math.min(1.7,v))*20)/20);drawBody();recalc()}
+bc.onpointerdown=e=>{bc.setPointerCapture(e.pointerId);pick(e);bc.onpointermove=pick};
+bc.onpointerup=()=>bc.onpointermove=null;
+$('#ctr').onclick=()=>{pt=[0,0];drawBody();recalc()};
+$('#rim').onclick=()=>{pt=[1,0];drawBody();recalc()};
+function recalc(){const m=MO[mi],s=SH[shape];poses=m.g(q,T,N);
+ traj=poses.map(p=>{const c=Math.cos(p[2]),n=Math.sin(p[2]);return[p[0]+c*pt[0]-n*pt[1],p[1]+n*pt[0]+c*pt[1]]});
+ const a=[1e9,1e9,-1e9,-1e9],add=(x,y,r=0)=>{if(Math.abs(x)<1e3&&Math.abs(y)<1e3){a[0]=Math.min(a[0],x-r);a[1]=Math.min(a[1],y-r);a[2]=Math.max(a[2],x+r);a[3]=Math.max(a[3],y+r)}};
+ poses.forEach(p=>add(p[0],p[1],s.R));traj.forEach(p=>add(p[0],p[1]));
+ (m.d?m.d(q):[]).forEach(d=>d.c?add(d.c[0],d.c[1],d.c[2]):(add(d.l[0],d.l[1]),add(d.l[2],d.l[3])));
+ bnd=a;fit()}
+function fit(){const W=cv.clientWidth,H=cv.clientHeight,p=30,dx=Math.max(bnd[2]-bnd[0],1e-6),dy=Math.max(bnd[3]-bnd[1],1e-6);
+ k=Math.min((W-2*p)/dx,(H-2*p)/dy);ox=W/2-k*(bnd[0]+bnd[2])/2;oy=H/2+k*(bnd[1]+bnd[3])/2}
+function size(){cv.width=cv.clientWidth*dpr;cv.height=cv.clientHeight*dpr;fit();drawBody()}
+addEventListener('resize',size);
+function draw(){const m=MO[mi],W=cv.clientWidth,H=cv.clientHeight,X=x=>ox+k*x,Y=y=>oy-k*y;
+ g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,W,H);
+ const rule=css('--rule'),tr=css('--trace'),bd=css('--body'),ink=css('--ink');
+ const raw=60/k,pw=Math.pow(10,Math.floor(Math.log10(raw))),st=[1,2,5,10].map(v=>v*pw).find(v=>v>=raw);
+ g.lineWidth=1;g.strokeStyle=rule;g.beginPath();
+ for(let x=Math.ceil(-ox/k/st)*st;X(x)<W;x+=st){g.moveTo(X(x),0);g.lineTo(X(x),H)}
+ for(let y=Math.ceil((oy-H)/k/st)*st;Y(y)>0;y+=st){g.moveTo(0,Y(y));g.lineTo(W,Y(y))}
+ g.stroke();g.strokeStyle=ink;g.globalAlpha=.3;g.beginPath();g.moveTo(X(0),0);g.lineTo(X(0),H);g.moveTo(0,Y(0));g.lineTo(W,Y(0));g.stroke();g.globalAlpha=.6;
+ g.fillStyle=ink;g.font='11px system-ui';g.fillText('grid = '+st.toPrecision(1)+' unit',8,H-8);g.globalAlpha=1;
+ g.strokeStyle=ink;g.fillStyle=ink;g.lineWidth=2;
+ (m.d?m.d(q):[]).forEach(d=>{g.beginPath();if(d.c){g.arc(X(d.c[0]),Y(d.c[1]),Math.max(d.c[2]*k,2),0,TAU);d.c[3]?g.fill():g.stroke()}else{g.moveTo(X(d.l[0]),Y(d.l[1]));g.lineTo(X(d.l[2]),Y(d.l[3]));g.stroke()}});
+ const body=(p,al,fill)=>{g.save();g.translate(X(p[0]),Y(p[1]));g.rotate(-p[2]);g.scale(k,k);outline(g,SH[shape]);
+  if(fill){g.fillStyle=bd;g.globalAlpha=.3;g.fill()}g.globalAlpha=al;g.strokeStyle=bd;g.lineWidth=1.5/k;g.stroke();g.restore()};
+ for(let i=0;i<=8;i++)body(poses[Math.round(i*N/8)],.22,0);
+ const line=(pts,w,col,al,dash)=>{g.beginPath();pts.forEach((p,i)=>i?g.lineTo(X(p[0]),Y(p[1])):g.moveTo(X(p[0]),Y(p[1])));g.setLineDash(dash||[]);g.lineWidth=w;g.strokeStyle=col;g.globalAlpha=al;g.stroke();g.setLineDash([]);g.globalAlpha=1};
+ line(poses,1,ink,.4,[4,4]);line(traj,2,tr,.3);
+ const i=Math.min(N,Math.floor(cur)),p=poses[i];line(traj.slice(0,i+1),3,tr,1);
+ if(m.t)line(p[3]!==undefined?[[0,0],[p[3],p[4]],[p[0],p[1]]]:[[0,0],[p[0],p[1]]],2,ink,.7);
+ body(p,1,1);const z=traj[i];g.fillStyle=tr;g.strokeStyle=SH&&css('--pane');g.lineWidth=2;g.beginPath();g.arc(X(z[0]),Y(z[1]),5,0,TAU);g.fill();g.stroke();
+ $('#rd').textContent=`t ${(cur/N*T).toFixed(2)} s   point (${z[0].toFixed(2)}, ${z[1].toFixed(2)})`}
+function tick(ts){if(play){cur+=(ts-last)/1000*N/T;if(cur>N)cur=0;$('#sc').value=cur}last=ts;draw();requestAnimationFrame(tick)}
+const sc=$('#sc');sc.max=N;sc.step=.1;
+sc.oninput=()=>{cur=+sc.value;play=false;$('#pl').textContent='Play'};
+$('#pl').onclick=()=>{play=!play;$('#pl').textContent=play?'Pause':'Play'};
+function build(){const m=MO[mi],box=$('#ps');box.innerHTML='';q={};T=m.T;
+ [['T','Duration (s)',1,60,.5,m.T]].concat(m.p).forEach(([key,l,a,b,s,d])=>{
+  if(key!=='T')q[key]=d;const r=document.createElement('label');
+  r.innerHTML=`<span>${l}</span><output>${d}</output><input type="range" min="${a}" max="${b}" step="${s}" value="${d}">`;
+  r.querySelector('input').oninput=e=>{const v=+e.target.value;r.querySelector('output').textContent=v;key==='T'?T=v:q[key]=v;recalc()};box.append(r)});
+ recalc()}
+MO.forEach((m,i)=>$('#mo').append(new Option(m.n,i)));
+$('#mo').onchange=e=>{mi=+e.target.value;cur=0;build()};
+Object.entries(SH).forEach(([id,s])=>{const b=document.createElement('button');b.textContent=s.n;b.className=id===shape?'on':'';
+ b.onclick=()=>{shape=id;document.querySelectorAll('#shapes button').forEach(x=>x.className='');b.className='on';drawBody();recalc()};$('#shapes').append(b)});
+$('#pl').textContent=play?'Pause':'Play';
+size();build();if(!play)cur=N;requestAnimationFrame(tick);
+</script></body></html>
